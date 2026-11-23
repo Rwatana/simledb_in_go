@@ -42,3 +42,6 @@ docs: ## Validate repository documentation
 	$(PYTHON) scripts/check_docs.py
 
 ci: test coverage-check vet docs ## Run the local equivalents of the CI checks
+
+format:
+	go fmt ./...
