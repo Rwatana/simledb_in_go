@@ -9,8 +9,8 @@ COVERAGE_CACHE ?= /tmp/simpledb-coverage-cache
 help: ## Show available development checks
 	@awk 'BEGIN { FS = ":.*##" } /^[a-zA-Z0-9_-]+:.*##/ { printf "%-18s %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
 
-test: ## Run all Go tests
-	$(GO) test ./...
+test: ## step1 remove cache step2 Run all Go tests 
+	$(GO) test ./... -count=1
 
 coverage: ## Run all Go tests and write a statement coverage profile
 	GOCACHE=$(COVERAGE_CACHE) $(GO) test ./... -coverprofile=$(COVERAGE_FILE)
