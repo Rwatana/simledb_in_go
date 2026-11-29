@@ -15,6 +15,7 @@ import (
 type Manager struct {
 	directory string
 	blockSize int
+	openFile  func(string, int, os.FileMode) (fileHandle, error)
 	mu        sync.Mutex
 	ops       fileOperations
 }
@@ -58,7 +59,9 @@ func NewManager(directory string, blockSize int) (*Manager, error) {
 	if err := os.MkdirAll(directory, 0o750); err != nil {
 		return nil, fmt.Errorf("create database directory %q: %w", directory, err)
 	}
-	return &Manager{directory: directory, blockSize: blockSize, ops: osFileOperations{}}, nil
+	manager := &Manager{directory: directory, blockSize: blockSize, ops: osFileOperations{}}
+	manager.openFile = manager.ops.OpenFile
+	return manager, nil
 }
 
 // BlockSize returns the number of bytes in each database block.

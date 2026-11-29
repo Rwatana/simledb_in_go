@@ -10,7 +10,7 @@ Chapter 3からSimpleDBの内部実装を始める。章全体を1つのPull Req
 | `BlockID` | file内の論理blockを識別する値 | 実装済み |
 | `Page` | blockと同じ大きさのmemory領域と値のencoding | 実装済み |
 | `FileManager` read/write | block番号をbyte offsetへ変換するfile I/O | 実装済み |
-| `FileManager` append/length | fileをblock単位で拡張・計測する操作 | 未着手 |
+| `FileManager` append/length | fileをblock単位で拡張・計測する操作 | 実装済み |
 
 参考実装のstep-by-step documentationと同様に、概念、使い方、実行結果、図を実装順に残す。
 このプロジェクトではさらに、各featureのtest、JavaからGoへの設計判断、意図的に含めなかった
@@ -380,102 +380,115 @@ Java版はread時にも`rws`でfileを開くためmissing fileが作られ得る
 - filesystemのmock interface
 - buffer pool、log、transaction、lock
 
-## Feature 4: FileManager length
+## Feature 4: FileManager append / length
+
+編集可能な図は[Draw.io版](../diagrams/ch03-file-append-length.drawio)、ブラウザで表示できる図は
+[SVG版](../diagrams/ch03-file-append-length.svg)を参照する。図は2 blocksのfileへblock 2を追加し、
+logical lengthが3へ変化する流れを示す。
 
 ### 問い
 
-database fileのbyte sizeから、完全なlogical block数を安全に返すにはどうするか。
+file末尾のbyte位置を新しいlogical block番号へ変換し、既存blockを変えずに拡張するにはどうするか。
 
 ### 概念
 
-file sizeがblock sizeの整数倍なら、その商がlogical block数になる。存在しないfileは、まだblockがない状態として0を返す。
-端数があるfileは破損状態としてerrorにし、切り捨てて正常に見せない。
+file byte sizeがblock sizeの整数倍なら、現在のlogical block数と次にappendするblock番号は同じになる。
 
 ```text
-logical block count = file byte size ÷ block size
-file byte size % block size != 0 → corruption error
+current blocks   = file byte size ÷ block size
+new block number = current blocks
+new file size    = old file size + block size
 ```
+
+新しいblockはzero-filledにする。後続のlogやrecord codeが初期化前のdisk bytesを観測せず、
+`Page`のzero valueと同じ状態から書き始められる。
 
 ### 公開API
 
 | API | 責務 |
 | --- | --- |
 | `Length(fileName)` | complete logical blockの数を返す。missing fileは0 |
-
-### Test-firstの記録
-
-missing file、複数block、partial file、invalid path、stat failureの振る舞いを既存の`manager_test.go`へ追加した。
-`blocksForSize`は端数とplatform `int`上限を検証する。
-
-### Javaソースリーディング
-
-対象は`simpledb.file.FileMgr.length`である。Java版はfile byte sizeをblock sizeで割った整数を返す。
-Go版はsilentな切り捨てを避け、block sizeで割り切れないfileをerrorとして返す。
-
-### Clean Architecture上の判断
-
-file sizeとpathはfilesystemの責務なので、`Manager`内でstatし、結果は内側のlogical block数に変換する。
-stat操作のprivate seamでerror pathを決定的に検証し、公開filesystem interfaceは追加しない。
-
-### 意図的に含めなかったもの
-
-- zero-filled block append
-- block truncateとdelete
-- open file cache
-- buffer pool、log、transaction、recovery
-
-## Feature 5: FileManager append
-
-編集可能な図は[Draw.io版](../diagrams/ch03-file-append-length.drawio)、表示用の図は
-[SVG版](../diagrams/ch03-file-append-length.svg)を参照する。図は2 blocksのfileへblock 2を追加し、
-file sizeとlogical lengthが1 block分増える状態を示す。
-
-### 問い
-
-既存blockを変えずに、次のzero-filled blockをfile末尾へ追加するにはどうするか。
-
-### 概念
-
-完全なblock数がappend前のlogical lengthであり、それが新しい`BlockID`の0始まり番号になる。
-file size検査、番号決定、zero bytesの書き込みをManagerのmutex内で行い、最後に`Sync`する。
-
-```text
-new block number = current logical length
-new file size    = old file size + block size
-```
-
-### 公開API
-
-| API | 責務 |
-| --- | --- |
 | `Append(fileName)` | zero-filled blockを末尾へ追加し、その`BlockID`を返す |
 
-### Test-firstの記録
+file sizeがblock sizeで割り切れない場合、端数を無視せず破損状態としてerrorにする。appendも
+同じ検査を行い、partial fileへ新しいblockを重ねて状態を分かりにくくしない。
 
-空fileからのappend、連続番号、zero fill、partial file、open/stat/write/sync errorを既存の`manager_test.go`へ追加した。
+## Test-firstの記録
 
-### Javaソースリーディング
+### Red
 
-対象は`simpledb.file.FileMgr.append`である。Java版と同様に固定長のzero-filled bytesをfile末尾へ書く。
-Go版はpartial blockを拒否し、成功前に`Sync`して永続化の時点を明確にする。
+missing fileのlength、3回の連続append、zero-filled block、partial fileをintegration testへ追加した。
+実装前は期待するmethodが存在せずbuildが失敗した。
 
-### Clean Architecture上の判断
+```text
+manager.Length undefined (type *file.Manager has no field or method Length)
+manager.Append undefined (type *file.Manager has no field or method Append)
+FAIL github.com/Rwatana/simledb_in_go/internal/infrastructure/file [build failed]
+```
 
-AppendはLengthと同じfilesystem adapterに置き、内側の`storage.BlockID`を返す。
-同一Manager内でLength相当のsize検査とappendを直列化する。
+### Green
 
-### 意図的に含めなかったもの
+file sizeの検査と`WriteAt`によるzero block追加をManagerのmutex内へ実装した。
+
+```text
+ok github.com/Rwatana/simledb_in_go/internal/infrastructure/file
+ok github.com/Rwatana/simledb_in_go/internal/storage
+```
+
+### Test cases
+
+| Test | 説明する振る舞い |
+| --- | --- |
+| `TestManagerAppendsZeroFilledBlocksAndReportsLength` | missing file、連続番号、zero fill、既存block保持、length |
+| `TestManagerRejectsPartialBlockFiles` | partial blockとpath traversalを拒否しfile sizeを変えない |
+| `TestManagerCoversFilesystemFailures` | stat、open、read、write、syncのerror path |
+| `TestManagerRejectsDirectoryCreationFailure` | database directory作成失敗 |
+| `TestBlocksForSizeRejectsLimitOverflow` | 合成limitでplatform `int`超過を検査 |
+| `TestPageCoversByteEncodingLimits` | 負のbytes lengthと合成encoded length上限 |
+
+カバレッジCI導入後のmainでは、既存のFileManagerとPageを合わせて89.0%だった。#13ではappend/lengthの
+実装と同時に、既存I/OとPageの未実行error branchも埋め、全packageのstatement coverageを100.0%にする。
+OS障害を実機のfilesystem状態だけで再現しにくいFileManagerにはprivateな`fileOperations` / `fileHandle`
+seamを設け、stat、open、read、write、syncの失敗をdeterministicに注入する。公開APIにはinterfaceを
+追加せず、通常の利用では標準libraryの`os`実装を使う。`io.ReaderAt` / `io.WriterAt`はshort transfer時に
+errorを返す契約なので、到達不能なcount-only fallbackは持たない。Pageとfile sizeの上限検査は巨大memoryや
+巨大fileを作らず境界分岐を検証できるprivate helperへlimitを渡す。
+
+## Javaソースリーディング
+
+対象は`simpledb.file.FileMgr`の`length`と`append`である。
+
+| Java | Go | 判断 |
+| --- | --- | --- |
+| `f.length() / blocksize` | `Length` | exact divisionを要求しpartial blockをerrorにする |
+| `new BlockId(filename, length)` | 同じ0始まり番号 | append前のlengthを新block番号にする |
+| zeroed `byte[]`のwrite | zeroed `[]byte`の`WriteAt` | fixed-size blockを明示的に初期化する |
+| `RuntimeException` | 文脈付き`error` | file名、block番号、I/O操作を呼び出し側へ返す |
+| methodごとの非統一同期 | 同じManager mutex | size観測とappendの番号決定を直列化する |
+| 直接的なOS依存 | private `fileOperations` seam | error pathを注入可能にし、公開契約は変えない |
+
+Java版はpartial blockを整数除算で切り捨てる。Go版はsilentなdata lossを避けるため、lengthとappendの
+両方で`file size % block size == 0`を要求する。
+
+## Clean Architecture上の判断
+
+appendとlengthもOS file sizeへ依存するため、read/writeと同じfilesystem adapterへ置く。
+返り値は内側の`storage.BlockID`だが、`storage`側からManagerへの依存は増やさない。
+
+## 意図的に含めなかったもの
 
 - temporary table cleanupとdatabaseのnew/existing判定
 - block truncateとdelete
 - open file cache
 - concurrent process間のfile lock
+- 公開filesystem interface。privateなcoverage test seamのみを使う
 - buffer pool、log、transaction、recovery
 
 ## Chapter 3の到達点
 
-`BlockID`、`Page`、fixed-size block read/write、length、zero-filled appendが揃い、memory上の値をlogical blockへ
-対応させて永続化する最小file layerが完成した。次はChapter 4で`LogManager`のrecord appendとblock rolloverを実装する。
+`BlockID`、`Page`、fixed-size block read/write、append/lengthが揃い、memory上の値をlogical blockへ
+対応させて永続化する最小file layerが完成した。次はChapter 4で、このfile layerを利用する
+`LogManager`のrecord appendとblock rolloverを独立したIssueとして実装する。
 
 ## 参照元
 
